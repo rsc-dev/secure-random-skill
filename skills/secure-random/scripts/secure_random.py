@@ -1,7 +1,9 @@
-#!/usr/bin/env -S python3 -I
+#!/usr/bin/env -S python3 -I -S
 """Generate random bytes, passwords and integers from the OS CSPRNG.
 
-Run as ``python3 -I secure_random.py <bytes|password|int> ...``.
+Run as ``python3 -I -S secure_random.py <bytes|password|int> ...``: isolated mode and no
+``site`` import keep the environment, the working directory and site-packages start-up
+hooks from changing what gets loaded.
 
 All randomness comes from ``secrets.SystemRandom`` (the kernel CSPRNG). There is no seed,
 no generator state and no fallback source: on any failure the program exits non-zero and
@@ -22,7 +24,7 @@ import re
 import secrets
 import sys
 from collections.abc import Sequence
-from typing import NamedTuple, NoReturn, Union
+from typing import NamedTuple, NoReturn, TextIO, Union
 
 PROG = "secure_random.py"
 MIN_PYTHON = (3, 9)
@@ -46,7 +48,7 @@ CLASS_NAMES = ("lower", "upper", "digits", "symbols")
 DEFAULT_PASSWORD_LENGTH = 24
 MAX_PASSWORD_LENGTH = 1_024
 MAX_PASSWORD_COUNT = 100
-LOW_ENTROPY_BITS = 80
+LOW_ENTROPY_BITS = 128
 
 INT_LIMIT = 2**4096
 MAX_INT_COUNT = 10_000
@@ -411,19 +413,43 @@ def warnings_for(output: Output) -> list[str]:
     if output.kind == "password" and output.entropy_bits < LOW_ENTROPY_BITS:
         return [
             f"password entropy is {output.entropy_bits:.1f} bits, below {LOW_ENTROPY_BITS}: "
-            "use it only where guesses are rate-limited"
+            "use it only where the destination limits guessing or caps the length"
         ]
     return []
 
 
+def discard(stream: TextIO) -> None:
+    """Point a broken stream at the null device so interpreter shutdown does not retry the flush."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+
+
 def write_stdout(text: str) -> None:
+    # A standard stream is None when the process starts with its descriptor closed.
+    stream: TextIO | None = sys.stdout
+    if stream is None:
+        raise RuntimeFailure("cannot write to stdout: it is closed")
     try:
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        stream.write(text)
+        stream.flush()
     except OSError as error:
-        # Point stdout at the null device so interpreter shutdown does not retry the flush.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        discard(stream)
         raise RuntimeFailure(f"cannot write to stdout: {error.strerror}") from error
+
+
+def write_stderr(line: str) -> None:
+    """Write a metadata or diagnostic line if stderr is usable; otherwise drop it.
+
+    It must never be rerouted: ``print(line, file=sys.stderr)`` falls back to stdout when
+    stderr is None, which would put the line after the value.
+    """
+    stream: TextIO | None = sys.stderr
+    if stream is None:
+        return
+    try:
+        stream.write(line + "\n")
+        stream.flush()
+    except OSError:
+        discard(stream)
 
 
 def write_secret_file(path: str, data: bytes) -> None:
@@ -474,22 +500,28 @@ def run(argv: Sequence[str]) -> None:
 
     if out_path is None:
         write_stdout("".join(value.decode("ascii") + "\n" for value in output.values))
-        print(metadata_line(output), file=sys.stderr)
+        write_stderr(metadata_line(output))
     else:
         write_secret_file(out_path, output.values[0])
-        write_stdout(metadata_line(output, out_path) + "\n")
+        try:
+            write_stdout(metadata_line(output, out_path) + "\n")
+        except RuntimeFailure as error:
+            # A failed run leaves no value behind, and the caller was never told of this one.
+            with contextlib.suppress(OSError):
+                os.unlink(out_path)
+            raise RuntimeFailure(f"{error}; {out_path!r} removed") from error
     for warning in warnings_for(output):
-        print(f"{PROG}: warning: {warning}", file=sys.stderr)
+        write_stderr(f"{PROG}: warning: {warning}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         run(sys.argv[1:] if argv is None else argv)
     except UsageError as error:
-        print(f"{PROG}: error: {error}", file=sys.stderr)
+        write_stderr(f"{PROG}: error: {error}")
         return EXIT_USAGE
     except RuntimeFailure as error:
-        print(f"{PROG}: error: {error}", file=sys.stderr)
+        write_stderr(f"{PROG}: error: {error}")
         return EXIT_FAILURE
     return EXIT_OK
 

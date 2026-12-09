@@ -63,7 +63,7 @@ By default each password SHALL contain at least one character from every enabled
 - **THEN** it exits with status 2 and stderr names the emptied class
 
 ### Requirement: Exact entropy reporting
-The generator SHALL report password entropy in bits as the base-2 logarithm of the number of distinct passwords the supplied options can produce, accounting for the class requirement. When that figure is below 80 bits it SHALL add a warning on stderr and SHALL still exit with status 0.
+The generator SHALL report password entropy in bits as the base-2 logarithm of the number of distinct passwords the supplied options can produce, accounting for the class requirement. When that figure is below 128 bits, the strength SKILL.md requires of any secret, it SHALL add a warning on stderr and SHALL still exit with status 0.
 
 #### Scenario: Default entropy
 - **WHEN** `password` is run with default options
@@ -72,6 +72,10 @@ The generator SHALL report password entropy in bits as the base-2 logarithm of t
 #### Scenario: Low-entropy request
 - **WHEN** `password --classes digits --length 6` is run
 - **THEN** the reported entropy is 19.9 bits, stderr carries a low-entropy warning, and the exit status is 0
+
+#### Scenario: Warning threshold
+- **WHEN** `password --classes lower,upper,digits --no-require-each` is run with `--length 21` (125.0 bits) and with `--length 22` (131.0 bits)
+- **THEN** the first run carries a low-entropy warning and the second does not
 
 ### Requirement: Multiple independent passwords
 `--count N` (default 1, range 1 to 100) SHALL produce N independently generated passwords, one per line.

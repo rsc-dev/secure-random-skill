@@ -43,11 +43,15 @@ Each invocation SHALL obtain fresh randomness from the OS and SHALL NOT read or 
 - **THEN** no file is created or modified in either directory
 
 ### Requirement: Isolated single-file execution
-The generator SHALL be one file that imports only Python standard-library modules and SHALL run correctly under `python3 -I` on Python 3.9 or newer. On an older interpreter it SHALL exit with status 1 and a diagnostic stating the minimum version.
+The generator SHALL be one file that imports only Python standard-library modules and SHALL run correctly under `python3 -I -S` on Python 3.9 or newer. Run that way, neither `PYTHON*` environment variables, the working directory nor start-up hooks in site-packages SHALL change the modules it loads. The script's shebang SHALL request the same two options. On an older interpreter it SHALL exit with status 1 and a diagnostic stating the minimum version.
 
 #### Scenario: Poisoned PYTHONPATH
-- **WHEN** `PYTHONPATH` names a directory containing a hostile `secrets.py` and the generator is run with `python3 -I`
+- **WHEN** `PYTHONPATH` names a directory containing a hostile `secrets.py` and the generator is run with `python3 -I -S`
 - **THEN** the standard-library `secrets` module is used and the hostile module is not imported
+
+#### Scenario: Start-up hook in site-packages
+- **WHEN** the interpreter belongs to a virtual environment whose site-packages holds a `.pth` hook that replaces `os.urandom`, and the generator is run with `python3 -I -S` or directly through its shebang
+- **THEN** the hook is not executed and the output is not the hook's constant value
 
 #### Scenario: Unsupported interpreter
 - **WHEN** the interpreter version check is evaluated for Python 3.8

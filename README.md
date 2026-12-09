@@ -5,8 +5,8 @@ An agent skill that gives an AI coding agent a trustworthy source of random valu
 ## What it does
 
 - **Generates** random bytes, passwords and integers from the OS CSPRNG, without bias.
-- **Delivers** secrets without putting them in the conversation: pipe or redirect into the destination, or write a new owner-only file with `--out`.
-- **Instructs the agent**: never invent a random value, never edit or reuse a generated one, and give no value if the generator fails.
+- **Delivers** secrets without putting them in the conversation: a new owner-only file with `--out`, or a capture-then-append or capture-then-pipe command that writes nothing if generation fails.
+- **Instructs the agent**: never invent a random value, never edit or reuse a generated one, never display a file that holds secrets, and give no value if the generator fails.
 
 A value an agent prints is sent to the model provider and stored in the session transcript. Keeping secrets out of that channel is the main thing this skill changes; see [How it was tested](#how-it-was-tested).
 
@@ -21,14 +21,18 @@ A value an agent prints is sent to the model provider and stored in the session 
 Personal install, available in every project:
 
 ```sh
+cp -r skills/secure-random ~/.claude/skills/secure-random
+```
+
+A copy is pinned: nothing that edits this checkout can change the generator your sessions run. To update, delete the installed directory and copy again.
+
+While working on the skill itself, a symlink keeps the installed skill in step with the checkout:
+
+```sh
 ln -s "$PWD/skills/secure-random" ~/.claude/skills/secure-random
 ```
 
-A symlink means the installed skill is whatever this checkout contains. Copy instead if you want it pinned:
-
-```sh
-cp -r skills/secure-random ~/.claude/skills/secure-random
-```
+With a symlink, anything that can modify the checkout changes the skill for every session. `git status` in the checkout shows whether something has.
 
 For one project only, use that project's `.claude/skills/` directory. Claude Code picks up a new skill in a running session; run `/reload-skills` if it does not appear.
 
@@ -39,10 +43,10 @@ To remove it, delete `~/.claude/skills/secure-random`.
 Claude Code asks before running each generator command. To pre-approve the generator and nothing else, add this line to the frontmatter of the installed `SKILL.md`:
 
 ```yaml
-allowed-tools: Bash(python3 -I "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" *)
+allowed-tools: Bash(python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" *)
 ```
 
-It is off by default because a skill should not grant itself permissions. Claude Code checks each part of a compound command separately, so the rule covers the generator but not whatever its output is piped or redirected into. The line follows the pattern in the Claude Code skills documentation; this project's tests do not exercise it.
+It is off by default because a skill should not grant itself permissions. The rule pre-approves every generator invocation, including `--out PATH`, which creates a new owner-only file at any path you can write to (it never overwrites one). Claude Code checks each part of a compound command separately, so the rule does not cover whatever the output is appended or piped into. The line follows the pattern in the Claude Code skills documentation; this project's tests do not exercise it.
 
 ## Using it from an agent
 
@@ -50,18 +54,18 @@ Ask for what you need. The skill triggers on requests for passwords, keys, token
 
 | You ask | The agent does |
 |---|---|
-| "Add a SECRET_KEY to .env" | Confirms `.env` is git-ignored, appends the key by redirection, reports the location |
-| "Generate a password for the new database user" | Writes it to a new mode-0600 file and gives you the path |
+| "Add a SECRET_KEY to .env" | Confirms `.env` is git-ignored, appends the key without displaying it or the rest of the file, reports the location |
+| "Generate a password for the new database user", "create the key file the service reads" | Writes it to a new mode-0600 file and gives you the path |
 | "Show me a password" | Prints it and notes that it is now in the transcript |
 | "Pick a number from 1 to 10", "shuffle these names" | Prints the result |
 
 ## Command reference
 
 ```sh
-python3 -I skills/secure-random/scripts/secure_random.py <bytes|password|int> [options]
+python3 -I -S skills/secure-random/scripts/secure_random.py <bytes|password|int> [options]
 ```
 
-Run with `-I` (isolated mode): Python then ignores `PYTHONPATH` and similar variables and does not import modules from the working directory.
+Run with `-I -S`. Isolated mode (`-I`) makes Python ignore `PYTHONPATH` and similar variables and keeps the working directory off the import path. `-S` skips site-packages, so a start-up hook (a `.pth` file) in an active virtual environment cannot run inside the generator; with `-I` alone it does.
 
 ### `bytes LENGTH`
 
@@ -87,7 +91,7 @@ A password drawn uniformly from the chosen character classes.
 | `--count N` | 1 to 100 passwords, one per line. Not with `--out`. |
 | `--out PATH` | Write to a new file instead of stdout. |
 
-Exclusions that would empty a class are an error, not a silently weaker password. Entropy below 80 bits produces a warning and still succeeds, so PINs work.
+Exclusions that would empty a class are an error, not a silently weaker password. Entropy below 128 bits, the level the skill asks of any secret, produces a warning and still succeeds, so PINs and length-capped passwords work.
 
 ### `int --min A --max B`
 
@@ -101,55 +105,69 @@ Integers uniform over the inclusive range. Bounds may be negative and up to ±2^
 ### Output
 
 - **Stdout** carries only the value or values, one per line, so `$(...)`, `|` and `>>` need no parsing.
-- **Metadata** is one JSON line with `kind`, `count` and `entropy_bits` (per value). It goes to stderr, or to stdout with `--out`, where it also has `out` and `bytes_written`. It never contains the value.
-- **`--out PATH`** creates the file exclusively with mode 0600, writes exactly the value with no trailing newline, and refuses any existing path, including a symlink. On a write error the file is removed.
-- **Exit status**: 0 success, 2 invalid usage, 1 runtime failure. On failure nothing is written to stdout.
+- **Metadata** is one JSON line with `kind`, `count` and `entropy_bits` (per value). It goes to stderr, or to stdout with `--out`, where it also has `out` and `bytes_written`. It never contains the value. If stderr is closed, metadata, warnings and error messages are dropped; they never go to stdout.
+- **`--out PATH`** creates the file exclusively with mode 0600, writes exactly the value with no trailing newline, and refuses any existing path, including a symlink. On a write error, or if stdout is closed so the result cannot be reported, the file is removed.
+- **Exit status**: 0 success, 2 invalid usage, 1 runtime failure. On failure nothing is written to stdout. A closed stdout is a runtime failure with a one-line message.
 
 ### Examples
 
-These work in bash and fish:
+Generating, in bash or fish:
 
 ```sh
-alias gen='python3 -I skills/secure-random/scripts/secure_random.py'
+alias gen='python3 -I -S skills/secure-random/scripts/secure_random.py'
 
 gen bytes 32                                   # 256-bit key, hex
 gen bytes 32 --encoding base64url              # URL-safe token
 gen password --classes lower,upper,digits      # no symbols
 gen int --min 1 --max 6 --count 5              # five dice
 gen int --min 1 --max 52 --count 52 --unique   # shuffle a deck
-
-printf 'SECRET_KEY=%s\n' "$(gen bytes 32)" >> .env   # straight into a file
-gen bytes 32 | gh secret set SIGNING_KEY             # straight into a CLI
-gen password --out ~/db-password.txt                 # new 0600 file
+gen password --out ~/db-password.txt           # new 0600 file, no trailing newline
 ```
 
-The script is also executable; its shebang runs `python3 -I`.
+Handing a value to a config file or another program, in bash or any POSIX shell:
+
+```sh
+v="$(gen bytes 32)" && (umask 077; printf 'SECRET_KEY=%s\n' "$v" >> .env)   # a new .env gets mode 0600
+v="$(gen bytes 32)" && printf '%s' "$v" | gh secret set SIGNING_KEY          # no trailing newline
+```
+
+Capture first and chain with `&&`. The shorter forms fail open: `printf 'SECRET_KEY=%s\n' "$(gen bytes 32)" >> .env` discards the generator's exit status, so a failed run appends an empty `SECRET_KEY=` and exits 0, and `gen bytes 32 | command` hands the command empty input the same way. In fish the capture is `set v (gen bytes 32); and printf 'SECRET_KEY=%s\n' $v >> .env`.
+
+The script is also executable; its shebang runs `python3 -I -S`.
 
 ## Security properties
 
 - **Source**: every value comes from one `secrets.SystemRandom` instance, which reads the kernel CSPRNG. There is no seed option, no generator state and nothing persisted.
 - **Uniformity**: selection uses rejection sampling throughout. A password that must contain every class is redrawn whole until it does, which keeps it uniform over all compliant passwords.
 - **Entropy is exact**: the reported figure is log2 of the number of possible outputs, including the effect of the class requirement.
-- **Fail closed**: an entropy, file or platform error exits non-zero with no value and no partial file. There is no fallback source.
-- **No secret in arguments**: no option carries secret material, so nothing appears in `ps` output or shell history.
+- **Isolation**: run as `python3 -I -S`, the generator loads only the standard library. Environment variables, the working directory and site-packages start-up hooks cannot substitute a module or patch the entropy source.
+- **Fail closed**: an entropy, file or platform error exits non-zero with no value and no file left behind. There is no fallback source. The delivery commands in `SKILL.md` keep that property: when the generator fails they write nothing and exit non-zero.
+- **No secret in arguments**: no option carries secret material, so nothing appears in `ps` output or shell history. The delivery commands pass the value only to `printf`, a shell builtin, which starts no process.
 
 "Truly random" here means the OS CSPRNG. That is the right source for keys and passwords; a hardware generator or an online randomness service would add trust without adding security.
 
 ## Limits
 
 - **Instructions are not enforcement.** `SKILL.md` tells the agent what to do. Nothing stops an agent that ignores it.
+- **Nothing applies before the skill loads.** An agent that reads `.env` while exploring, before it knows it needs a random value, has already put the existing secrets in the transcript. The skill's description asks to be loaded before the destination file is opened. In testing the agent did so in four of five runs and displayed no value in any of them; it is still a request, not a guarantee.
 - **A displayed secret is exposed.** If you ask to see a value, it is in the transcript and with the model provider.
+- **The interpreter is trusted.** `python3` is whatever `PATH` resolves to. `-I -S` keeps the environment, the working directory and site-packages out; it cannot help if the interpreter or its standard library has been replaced.
 - **`--out` protects the final path component only.** Symlinks in parent directories are followed, so write secrets to directories you own.
 - **`--out` is POSIX-only.**
 - **A symlink install trusts this checkout.** Anything that can modify the checkout changes the installed skill.
-- **Not included**: passphrases, UUIDs, floating-point numbers, clipboard or keychain sinks.
+- **Not included**: passphrases, floating-point numbers, clipboard or keychain sinks. The generator has no UUID mode; `SKILL.md` points the agent to `uuid.uuid4()`.
 
 ## How it was tested
 
-- **Automated tests** cover every CLI requirement in the specs, run both in-process and through a real `python3 -I` subprocess, on Python 3.14 and 3.9.
+- **Automated tests** cover every CLI requirement in the specs, run both in-process and through a real `python3 -I -S` subprocess, on Python 3.14 and 3.9.
+- **Delivery tests** run every delivery command in `SKILL.md` against a generator that fails and against an unsubstituted placeholder, and assert that nothing reaches the destination. They also run the documented checks against an empty value.
+- **An isolation test** builds a virtual environment whose site-packages hook zeroes `os.urandom`, confirms the hook takes effect under `-I` alone, and confirms it does not under `-I -S` or through the shebang.
 - **A static policy test** parses the generator and fails if it imports anything outside an allowlist or draws randomness from anything but `secrets`.
 - **Statistical tests** catch gross selection errors (a missing endpoint, a skewed choice). They are too coarse to detect a small bias and say nothing about cryptographic strength; that rests on using `secrets` exclusively.
-- **Agent scenarios** were run in fresh agent sessions with and without the skill, once per scenario, on one model. Without the skill the agent already used a CSPRNG in all six scenarios and never invented a value, but it printed the secret in three of the four scenarios that produced one. With the skill it routed all of them to a file, and a search of the session transcripts found none of the generated values. In a further scenario where the user asked to see the password, it printed it and said it was now in the transcript. One run per scenario is weak evidence; other models and agents were not tested.
+- **Agent scenarios, first round**: fresh agent sessions with and without the skill, once per scenario, on one model. Without the skill the agent already used a CSPRNG in all six scenarios and never invented a value, but it printed the secret in three of the four scenarios that produced one. With the skill it routed all of them to a file, and a search of the session transcripts found none of the generated values. The prompts of that round were not recorded.
+- **Agent scenarios, second round** (after the delivery and isolation fixes): prompts, fixtures, checks and results are in [tests/agent-scenarios.md](tests/agent-scenarios.md). With the previous `SKILL.md`, an agent asked to add a key to a `.env` that already held secrets ran `cat .env` before it loaded the skill, which put both existing secrets in the transcript. With the current one, five runs of the same prompt left no value, existing or new, in any transcript. Key-file, stdin-CLI, UUID and two-secret scenarios passed once each.
+
+Both rounds are a handful of runs on one model each, which is weak evidence; other agents were not tested.
 
 ## Development
 
@@ -169,5 +187,6 @@ uv is for development only; the skill itself needs nothing but `python3`. The ge
 skills/secure-random/SKILL.md                    agent-facing instructions
 skills/secure-random/scripts/secure_random.py    the generator
 tests/                                           pytest suite
+tests/agent-scenarios.md                         agent scenario prompts, checks and results
 openspec/                                        specs, design and threat model
 ```

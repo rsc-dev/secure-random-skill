@@ -1,4 +1,4 @@
-"""Shared fixtures: run the generator in-process or as a real ``python3 -I`` subprocess."""
+"""Shared fixtures: run the generator in-process or as a real ``python3 -I -S`` subprocess."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def cli(capsys: pytest.CaptureFixture[str]) -> Cli:
 
 @pytest.fixture
 def proc() -> Proc:
-    """Run the generator as a separate interpreter, isolated (``-I``) by default."""
+    """Run the generator as a separate interpreter, isolated (``-I -S``) by default."""
 
     def run(
         *args: str,
@@ -89,7 +89,7 @@ def proc() -> Proc:
         isolated: bool = True,
         preexec_fn: Callable[[], None] | None = None,
     ) -> Result:
-        command = [sys.executable, *(["-I"] if isolated else []), str(SCRIPT), *args]
+        command = [sys.executable, *(["-I", "-S"] if isolated else []), str(SCRIPT), *args]
         done = subprocess.run(
             command,
             capture_output=True,

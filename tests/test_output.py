@@ -44,7 +44,7 @@ def test_stdout_holds_only_the_value(cli: Cli) -> None:
 
 
 def test_command_substitution_captures_exactly_the_value() -> None:
-    generator = f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SCRIPT))} bytes 16"
+    generator = f"{shlex.quote(sys.executable)} -I -S {shlex.quote(str(SCRIPT))} bytes 16"
     done = subprocess.run(
         ["sh", "-c", f'value=$({generator}); printf "%s" "$value"'],
         capture_output=True,
@@ -72,7 +72,7 @@ def test_closed_stdout_is_a_clean_runtime_failure() -> None:
     os.close(read_end)
     try:
         done = subprocess.run(
-            [sys.executable, "-I", str(SCRIPT), "bytes", "16"],
+            [sys.executable, "-I", "-S", str(SCRIPT), "bytes", "16"],
             stdout=write_end,
             stderr=subprocess.PIPE,
             text=True,
@@ -84,6 +84,52 @@ def test_closed_stdout_is_a_clean_runtime_failure() -> None:
     assert "cannot write to stdout" in done.stderr
     assert "Traceback" not in done.stderr
     assert "Exception ignored" not in done.stderr
+
+
+def _close_stdout() -> None:
+    os.close(1)
+
+
+def _close_stderr() -> None:
+    os.close(2)
+
+
+def test_missing_stdout_descriptor_is_a_clean_runtime_failure(proc: Proc) -> None:
+    # Started with descriptor 1 closed (``>&-``), Python has no sys.stdout at all.
+    result = proc("bytes", "16", preexec_fn=_close_stdout)
+    assert result.code == 1
+    assert "cannot write to stdout" in result.err
+    assert "Traceback" not in result.err
+
+
+def test_missing_stderr_descriptor_keeps_stdout_value_only(proc: Proc) -> None:
+    # With no sys.stderr, metadata and the warning must be dropped, not sent to stdout.
+    result = proc("password", "--classes", "digits", "--length", "6", preexec_fn=_close_stderr)
+    assert result.code == 0
+    assert re.fullmatch(r"[0-9]{6}\n", result.out)
+
+
+def test_missing_stderr_descriptor_keeps_diagnostics_off_stdout(proc: Proc) -> None:
+    result = proc("bytes", "0", preexec_fn=_close_stderr)
+    assert result.code == 2
+    assert result.out == ""
+
+
+def test_broken_stderr_does_not_fail_a_delivered_value() -> None:
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", str(SCRIPT), "bytes", "16"],
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        os.close(write_end)
+    assert done.returncode == 0
+    assert re.fullmatch(r"[0-9a-f]{32}\n", done.stdout)
 
 
 # --- file sink -------------------------------------------------------------------------
@@ -201,6 +247,15 @@ def test_write_failure_removes_the_file(proc: Proc, tmp_path: Path) -> None:
     assert result.code == 1
     assert result.out == ""
     assert "key.hex" in result.err
+    assert not (tmp_path / "key.hex").exists()
+
+
+def test_file_is_removed_when_the_result_cannot_be_reported(proc: Proc, tmp_path: Path) -> None:
+    # The value was written, but stdout is unusable, so the run fails: no file may remain.
+    result = proc("bytes", "32", "--out", "key.hex", cwd=tmp_path, preexec_fn=_close_stdout)
+    assert result.code == 1
+    assert "cannot write to stdout" in result.err
+    assert "Traceback" not in result.err
     assert not (tmp_path / "key.hex").exists()
 
 

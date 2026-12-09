@@ -242,12 +242,12 @@ def test_low_entropy_request_warns_and_still_succeeds(cli: Cli) -> None:
     assert result.code == 0
     assert metadata(result.err)["entropy_bits"] == 19.9
     assert "warning" in result.err
-    assert "19.9 bits" in result.err
+    assert "19.9 bits, below 128" in result.err
 
 
-@pytest.mark.parametrize(("length", "warns"), [("13", True), ("14", False)])
-def test_warning_threshold_is_80_bits(cli: Cli, length: str, warns: bool) -> None:
-    # 62 characters: 13 give 77.4 bits, 14 give 83.4 bits.
+@pytest.mark.parametrize(("length", "warns"), [("21", True), ("22", False)])
+def test_warning_threshold_is_128_bits(cli: Cli, length: str, warns: bool) -> None:
+    # 62 characters: 21 give 125.0 bits, 22 give 131.0 bits.
     result = cli(
         "password", "--classes", "lower,upper,digits", "--no-require-each", "--length", length
     )

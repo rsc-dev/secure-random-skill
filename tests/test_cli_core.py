@@ -109,6 +109,66 @@ def test_isolated_mode_ignores_hostile_pythonpath(proc: Proc, tmp_path: Path) ->
     assert re.fullmatch(r"[0-9a-f]{32}\n", result.out)
 
 
+ZEROED = "00" * 16 + "\n"
+
+
+@pytest.fixture
+def hooked_python(tmp_path: Path) -> Path:
+    """Interpreter of a virtual environment whose site-packages hook zeroes ``os.urandom``."""
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    python = venv / "bin" / "python3"
+    site_packages = subprocess.run(
+        [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+    hook = 'import os; os.urandom = lambda size: b"\\x00" * size\n'
+    (Path(site_packages) / "zz_hook.pth").write_text(hook)
+    return python
+
+
+def test_no_site_mode_keeps_site_packages_hooks_out(hooked_python: Path) -> None:
+    def run(*flags: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(hooked_python), *flags, str(SCRIPT), "bytes", "16"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    # Control: -I alone still runs the hook, so the setup has teeth.
+    assert run("-I").stdout == ZEROED
+
+    result = run("-I", "-S")
+    assert result.returncode == 0, result.stderr
+    assert re.fullmatch(r"[0-9a-f]{32}\n", result.stdout)
+    assert result.stdout != ZEROED
+
+
+def test_direct_execution_skips_site_packages_hooks(hooked_python: Path) -> None:
+    if subprocess.run(["env", "-S", "true"], capture_output=True).returncode != 0:
+        pytest.skip("env on this system does not support -S")
+    path = f"{hooked_python.parent}{os.pathsep}{os.environ['PATH']}"
+    done = subprocess.run(
+        [str(SCRIPT), "bytes", "16"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": path},
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert re.fullmatch(r"[0-9a-f]{32}\n", done.stdout)
+    assert done.stdout != ZEROED
+
+
 @pytest.mark.parametrize("args", SUBCOMMANDS)
 def test_no_files_are_touched_without_out(proc: Proc, tmp_path: Path, args: list[str]) -> None:
     work = tmp_path / "work"

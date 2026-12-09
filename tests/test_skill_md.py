@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import stat
 import subprocess
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from conftest import SKILL_DIR
 
 SKILL_MD = SKILL_DIR / "SKILL.md"
-INVOCATION = 'python3 -I "${CLAUDE_SKILL_DIR}/scripts/secure_random.py"'
-MAX_BODY_WORDS = 600
+INVOCATION = 'python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py"'
+MAX_BODY_WORDS = 700
 
 # Phrases that anchor each rule the agent-skill spec requires. A rule cannot be dropped
 # from SKILL.md without one of these disappearing.
@@ -28,7 +31,10 @@ REQUIRED_ANCHORS = {
     "no copies": "commit messages",
     "fail closed": "give no value",
     "language CSPRNG": "crypto.randomBytes",
+    "program-code rule is scoped": "security-relevant randomness",
     "minimum strength": "128 bits",
+    "capture before delivering": "delivers an empty secret",
+    "no display of secret files": "Never display a file that holds secrets",
 }
 
 
@@ -59,7 +65,64 @@ def generator_commands(text: str) -> list[str]:
     return commands
 
 
+def inline_command(prefix: str) -> str:
+    """The one inline-code command in SKILL.md that starts with ``prefix``."""
+    found: list[str] = re.findall(rf"`({re.escape(prefix)}[^`]*)`", skill_text())
+    assert len(found) == 1, found
+    return found[0]
+
+
 COMMANDS = generator_commands(skill_text())
+# Commands that hand the value to something else: a config file or another program.
+DELIVERY = [command for command in COMMANDS if ">>" in command or "|" in command]
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    work: Path
+    home: Path
+    received: Path  # what the stand-in stdin CLI was given; absent if it never ran
+    env: dict[str, str]
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path) -> Sandbox:
+    work, home, stubs = tmp_path / "work", tmp_path / "home", tmp_path / "stubs"
+    for directory in (work, home, stubs):
+        directory.mkdir()
+    # Stand-in for CLIs that read a secret from stdin: record what arrives, send nothing out.
+    received = tmp_path / "received"
+    stub = stubs / "gh"
+    stub.write_text(f'#!/bin/sh\ncat > "{received}"\n')
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = {name: value for name, value in os.environ.items() if name != "CLAUDE_SKILL_DIR"}
+    env.update(HOME=str(home), PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+    return Sandbox(work, home, received, env)
+
+
+@pytest.fixture
+def failing_skill_dir(tmp_path: Path) -> Path:
+    """A skill directory whose generator always exits 1 and prints nothing."""
+    scripts = tmp_path / "failing-skill" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "secure_random.py").write_text("import sys\n\nsys.exit(1)\n")
+    return scripts.parent
+
+
+def run_documented(
+    command: str, sandbox: Sandbox, skill_dir: Path | None = SKILL_DIR
+) -> subprocess.CompletedProcess[str]:
+    """Run a documented command under umask 022; ``skill_dir=None`` leaves the placeholder in."""
+    if skill_dir is not None:
+        command = command.replace("${CLAUDE_SKILL_DIR}", str(skill_dir))
+    return subprocess.run(
+        ["sh", "-c", f"umask 022; {command}"],
+        capture_output=True,
+        text=True,
+        cwd=sandbox.work,
+        env=sandbox.env,
+        timeout=60,
+    )
 
 
 def test_frontmatter_names_the_skill() -> None:
@@ -84,6 +147,7 @@ def test_description_states_triggering_conditions() -> None:
         "nonce",
         "key",
         "PIN",
+        "UUID",
         "random number",
         "pick",
         "shuffle",
@@ -129,30 +193,99 @@ def test_documented_commands_exist() -> None:
 
 
 @pytest.mark.parametrize("command", COMMANDS)
-def test_documented_command_runs(command: str, tmp_path: Path) -> None:
-    work = tmp_path / "work"
-    home = tmp_path / "home"
-    stubs = tmp_path / "stubs"
-    for directory in (work, home, stubs):
-        directory.mkdir()
-    # Stand-in for CLIs that read a secret from stdin: record what arrives, send nothing out.
-    received = tmp_path / "received"
-    stub = stubs / "gh"
-    stub.write_text(f'#!/bin/sh\ncat > "{received}"\n')
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-
+def test_documented_command_runs(command: str, sandbox: Sandbox) -> None:
     assert "${CLAUDE_SKILL_DIR}" in command
-    done = subprocess.run(
-        ["sh", "-c", command.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR))],
-        capture_output=True,
-        text=True,
-        cwd=work,
-        env={**os.environ, "HOME": str(home), "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"},
-        timeout=60,
-    )
+    done = run_documented(command, sandbox)
     assert done.returncode == 0, done.stderr
-    if "| gh " in command:
-        assert re.fullmatch(r"[0-9a-f]{64}\n", received.read_text())
+
+
+def test_a_file_pattern_and_a_stdin_pattern_are_among_the_delivery_commands() -> None:
+    assert sum(">>" in command for command in DELIVERY) == 1
+    assert sum("|" in command for command in DELIVERY) == 1
+
+
+@pytest.mark.parametrize("command", DELIVERY)
+def test_delivery_command_delivers_nothing_when_the_generator_fails(
+    command: str, sandbox: Sandbox, failing_skill_dir: Path
+) -> None:
+    done = run_documented(command, sandbox, failing_skill_dir)
+    assert done.returncode != 0
+    assert not (sandbox.work / ".env").exists()
+    assert not sandbox.received.exists()
+
+
+@pytest.mark.parametrize("command", DELIVERY)
+def test_delivery_command_delivers_nothing_when_the_placeholder_is_left_in(
+    command: str, sandbox: Sandbox
+) -> None:
+    done = run_documented(command, sandbox, skill_dir=None)
+    assert done.returncode != 0
+    assert not (sandbox.work / ".env").exists()
+    assert not sandbox.received.exists()
+
+
+def env_command() -> str:
+    (command,) = [command for command in DELIVERY if ">>" in command]
+    return command
+
+
+def test_env_pattern_creates_an_owner_only_file_with_one_well_formed_line(
+    sandbox: Sandbox,
+) -> None:
+    assert run_documented(env_command(), sandbox).returncode == 0
+    env_file = sandbox.work / ".env"
+    assert re.fullmatch(r"SECRET_KEY=[0-9a-f]{64}\n", env_file.read_text())
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_env_pattern_appends_to_an_existing_file_and_keeps_its_mode(sandbox: Sandbox) -> None:
+    env_file = sandbox.work / ".env"
+    env_file.write_text("DEBUG=false\n")
+    env_file.chmod(0o640)
+    assert run_documented(env_command(), sandbox).returncode == 0
+    assert re.fullmatch(r"DEBUG=false\nSECRET_KEY=[0-9a-f]{64}\n", env_file.read_text())
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o640
+
+
+def test_pipe_pattern_passes_the_value_without_a_newline(sandbox: Sandbox) -> None:
+    (command,) = [command for command in DELIVERY if "|" in command]
+    assert run_documented(command, sandbox).returncode == 0
+    assert re.fullmatch(r"[0-9a-f]{64}", sandbox.received.read_text())
+
+
+def run_in(directory: Path, command: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", command], capture_output=True, text=True, cwd=directory, timeout=60
+    )
+
+
+def test_documented_check_accepts_a_real_key_and_rejects_an_empty_one(tmp_path: Path) -> None:
+    check = inline_command("grep -cE")
+    env_file = tmp_path / ".env"
+
+    env_file.write_text(f"SECRET_KEY={secrets.token_hex(32)}\n")
+    accepted = run_in(tmp_path, check)
+    assert (accepted.returncode, accepted.stdout.strip()) == (0, "1")
+
+    env_file.write_text("SECRET_KEY=\n")
+    rejected = run_in(tmp_path, check)
+    assert (rejected.returncode, rejected.stdout.strip()) == (1, "0")
+
+
+def test_documented_listing_shows_names_and_no_values(tmp_path: Path) -> None:
+    listing = inline_command("sed -nE")
+    value = secrets.token_hex(16)
+    lines = [f"# rotate {value} soon", "DEBUG=false", f"export API_KEY={value}", value]
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n")
+    done = run_in(tmp_path, listing)
+    # Bare names: a trailing "=" reads as an empty assignment.
+    assert done.stdout.splitlines() == ["DEBUG", "API_KEY"]
+
+
+def test_documented_uuid_command_prints_a_version_4_uuid(tmp_path: Path) -> None:
+    done = run_in(tmp_path, inline_command("python3 -I -S -c"))
+    assert done.returncode == 0, done.stderr
+    assert uuid.UUID(done.stdout.strip()).version == 4
 
 
 def test_skill_dir_variable_appears_only_inside_commands() -> None:

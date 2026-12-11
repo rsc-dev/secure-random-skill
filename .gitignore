@@ -6,6 +6,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
+# Local agent tooling (OpenSpec commands and skills; regenerate with `openspec init`)
+.claude/
+
 # Secret material: never commit generated values
 .env
 .env.*

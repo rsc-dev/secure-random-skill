@@ -48,7 +48,7 @@ SKILL.md SHALL instruct the agent to deliver any value that will serve as a real
 - **THEN** the agent prints it and states that the value is now recorded in the session transcript
 
 ### Requirement: Documented delivery commands fail closed
-Every command SKILL.md documents for handing a secret to a config file or to another command SHALL exit non-zero and leave its destination untouched when the generator fails or cannot be found, including when the skill-directory placeholder was left unsubstituted. A value piped to a command SHALL carry no trailing newline. A config file that a documented command creates SHALL be readable and writable by its owner only, and an existing file SHALL keep its mode. The check SKILL.md documents for a stored value SHALL reject an empty value.
+Every command SKILL.md documents for handing a secret to a config file or to another command SHALL exit non-zero and leave its destination untouched when the generator fails or cannot be found, including when the skill-directory placeholder was left unsubstituted. A value piped to a command SHALL carry no trailing newline. A config file that a documented command creates SHALL be readable and writable by its owner only, and an existing file SHALL keep its mode. An appended assignment SHALL occupy a line of its own, including when the existing file does not end with a newline, and the command SHALL add no blank line otherwise. The check SKILL.md documents for a stored value SHALL reject an empty value.
 
 #### Scenario: Generator fails during delivery
 - **WHEN** each documented delivery command is run with a generator that exits with status 1
@@ -61,6 +61,14 @@ Every command SKILL.md documents for handing a secret to a config file or to ano
 #### Scenario: Value appended to a new config file
 - **WHEN** the documented append command is run under umask 022 and `.env` does not exist
 - **THEN** `.env` holds exactly one line, `SECRET_KEY=` followed by 64 hexadecimal characters, and has mode 0600
+
+#### Scenario: Config file without a final newline
+- **WHEN** the documented append command is run and `.env` holds `DEBUG=false` with no final newline
+- **THEN** `.env` holds two lines, `DEBUG=false` and `SECRET_KEY=` followed by 64 hexadecimal characters
+
+#### Scenario: Config file that ends with a newline
+- **WHEN** the documented append command is run and `.env` is empty or ends with a newline
+- **THEN** the assignment is appended with no blank line before it
 
 #### Scenario: Value piped to a command
 - **WHEN** the documented pipe command is run

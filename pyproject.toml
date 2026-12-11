@@ -3,6 +3,8 @@ name = "secure-random-skill"
 version = "0.1.0"
 description = "Agent skill that generates secure random bytes, passwords and integers from the OS CSPRNG"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = []
 

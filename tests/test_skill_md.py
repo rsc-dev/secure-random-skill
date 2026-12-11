@@ -16,7 +16,7 @@ from conftest import SKILL_DIR
 
 SKILL_MD = SKILL_DIR / "SKILL.md"
 INVOCATION = 'python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py"'
-MAX_BODY_WORDS = 700
+MAX_BODY_WORDS = 725
 
 # Phrases that anchor each rule the agent-skill spec requires. A rule cannot be dropped
 # from SKILL.md without one of these disappearing.
@@ -245,6 +245,26 @@ def test_env_pattern_appends_to_an_existing_file_and_keeps_its_mode(sandbox: San
     assert run_documented(env_command(), sandbox).returncode == 0
     assert re.fullmatch(r"DEBUG=false\nSECRET_KEY=[0-9a-f]{64}\n", env_file.read_text())
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize(
+    ("existing", "expected"),
+    [
+        ("DEBUG=false", r"DEBUG=false\nSECRET_KEY=[0-9a-f]{64}\n"),
+        ("DEBUG=false\n\n", r"DEBUG=false\n\nSECRET_KEY=[0-9a-f]{64}\n"),
+        ("", r"SECRET_KEY=[0-9a-f]{64}\n"),
+    ],
+    ids=["no final newline", "blank last line", "empty file"],
+)
+def test_env_pattern_puts_the_assignment_on_a_line_of_its_own(
+    existing: str, expected: str, sandbox: Sandbox
+) -> None:
+    # Appended straight after an unterminated last line, the key would become part of
+    # that line's value and SECRET_KEY would stay undefined.
+    env_file = sandbox.work / ".env"
+    env_file.write_text(existing)
+    assert run_documented(env_command(), sandbox).returncode == 0
+    assert re.fullmatch(expected, env_file.read_text())
 
 
 def test_pipe_pattern_passes_the_value_without_a_newline(sandbox: Sandbox) -> None:

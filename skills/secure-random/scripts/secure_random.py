@@ -1,4 +1,5 @@
 #!/usr/bin/env -S python3 -I -S
+# SPDX-License-Identifier: MIT
 """Generate random bytes, passwords and integers from the OS CSPRNG.
 
 Run as ``python3 -I -S secure_random.py <bytes|password|int> ...``: isolated mode and no

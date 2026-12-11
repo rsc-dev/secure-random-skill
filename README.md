@@ -21,10 +21,12 @@ A value an agent prints is sent to the model provider and stored in the session 
 Personal install, available in every project:
 
 ```sh
+git clone https://github.com/rsc-dev/secure-random-skill.git
+cd secure-random-skill
 cp -r skills/secure-random ~/.claude/skills/secure-random
 ```
 
-A copy is pinned: nothing that edits this checkout can change the generator your sessions run. To update, delete the installed directory and copy again.
+A copy is pinned: nothing that edits this checkout can change the generator your sessions run. To update, pull, delete the installed directory and copy again. The skill is one `SKILL.md` and one script of about 500 lines; read both before installing, as with anything an agent will run for you.
 
 While working on the skill itself, a symlink keeps the installed skill in step with the checkout:
 
@@ -50,7 +52,7 @@ It is off by default because a skill should not grant itself permissions. The ru
 
 ## Using it from an agent
 
-Ask for what you need. The skill triggers on requests for passwords, keys, tokens, salts, PINs, random numbers, picks and shuffles.
+Ask for what you need. The skill triggers on requests for passwords, keys, tokens, salts, PINs, UUIDs, random numbers, picks and shuffles.
 
 | You ask | The agent does |
 |---|---|
@@ -127,11 +129,21 @@ gen password --out ~/db-password.txt           # new 0600 file, no trailing newl
 Handing a value to a config file or another program, in bash or any POSIX shell:
 
 ```sh
-v="$(gen bytes 32)" && (umask 077; printf 'SECRET_KEY=%s\n' "$v" >> .env)   # a new .env gets mode 0600
-v="$(gen bytes 32)" && printf '%s' "$v" | gh secret set SIGNING_KEY          # no trailing newline
+# Append to .env; a new .env gets mode 0600
+v="$(gen bytes 32)" && (umask 077; [ -n "$(tail -c1 .env 2>/dev/null)" ] && echo >> .env; printf 'SECRET_KEY=%s\n' "$v" >> .env)
+# Pipe to a command that reads stdin, with no trailing newline
+v="$(gen bytes 32)" && printf '%s' "$v" | gh secret set SIGNING_KEY
 ```
 
-Capture first and chain with `&&`. The shorter forms fail open: `printf 'SECRET_KEY=%s\n' "$(gen bytes 32)" >> .env` discards the generator's exit status, so a failed run appends an empty `SECRET_KEY=` and exits 0, and `gen bytes 32 | command` hands the command empty input the same way. In fish the capture is `set v (gen bytes 32); and printf 'SECRET_KEY=%s\n' $v >> .env`.
+Capture first and chain with `&&`. The shorter forms fail open: `printf 'SECRET_KEY=%s\n' "$(gen bytes 32)" >> .env` discards the generator's exit status, so a failed run appends an empty `SECRET_KEY=` and exits 0, and `gen bytes 32 | command` hands the command empty input the same way.
+
+The `tail -c1` test ends the file's last line first if it has no final newline. Without it the assignment is joined onto that line: the key becomes part of another variable's value and `SECRET_KEY` stays undefined.
+
+In fish, which has no `( … )` subshell to scope the `umask`, set the mode of a new `.env` yourself:
+
+```fish
+set v (gen bytes 32); and begin; test -n "$(tail -c1 .env 2>/dev/null)"; and echo >> .env; printf 'SECRET_KEY=%s\n' $v >> .env; end
+```
 
 The script is also executable; its shebang runs `python3 -I -S`.
 
@@ -149,23 +161,25 @@ The script is also executable; its shebang runs `python3 -I -S`.
 ## Limits
 
 - **Instructions are not enforcement.** `SKILL.md` tells the agent what to do. Nothing stops an agent that ignores it.
-- **Nothing applies before the skill loads.** An agent that reads `.env` while exploring, before it knows it needs a random value, has already put the existing secrets in the transcript. The skill's description asks to be loaded before the destination file is opened. In testing the agent did so in four of five runs and displayed no value in any of them; it is still a request, not a guarantee.
+- **Nothing applies before the skill loads.** An agent that reads `.env` while exploring, before it knows it needs a random value, has already put the existing secrets in the transcript. The skill's description asks to be loaded before the destination file is opened. In testing the agent did so in five of seven runs; in one of the other two it ran `cat .env` first and the file's existing secrets went into the transcript. The description is a request, not a guarantee. To enforce it, keep the agent away from secret files with the agent's own controls, such as permission rules, a sandbox or hooks.
 - **A displayed secret is exposed.** If you ask to see a value, it is in the transcript and with the model provider.
 - **The interpreter is trusted.** `python3` is whatever `PATH` resolves to. `-I -S` keeps the environment, the working directory and site-packages out; it cannot help if the interpreter or its standard library has been replaced.
 - **`--out` protects the final path component only.** Symlinks in parent directories are followed, so write secrets to directories you own.
 - **`--out` is POSIX-only.**
 - **A symlink install trusts this checkout.** Anything that can modify the checkout changes the installed skill.
+- **Appending is the only documented way into an existing file.** Replacing or rotating a value that a config file already defines is not documented or tested; an agent asked to do that improvises. Appending a name the file already defines leaves two assignments, and which one wins depends on the program that reads the file.
+- **macOS is covered by the automated tests only.** The agent scenarios ran on Linux.
 - **Not included**: passphrases, floating-point numbers, clipboard or keychain sinks. The generator has no UUID mode; `SKILL.md` points the agent to `uuid.uuid4()`.
 
 ## How it was tested
 
-- **Automated tests** cover every CLI requirement in the specs, run both in-process and through a real `python3 -I -S` subprocess, on Python 3.14 and 3.9.
-- **Delivery tests** run every delivery command in `SKILL.md` against a generator that fails and against an unsubstituted placeholder, and assert that nothing reaches the destination. They also run the documented checks against an empty value.
+- **Automated tests** cover every CLI requirement in the specs, run both in-process and through a real `python3 -I -S` subprocess. CI runs them on Linux and macOS with Python 3.9 and 3.14.
+- **Delivery tests** run every delivery command in `SKILL.md` against a generator that fails and against an unsubstituted placeholder, and assert that nothing reaches the destination. They run the append command against a new file, an empty file and files with and without a final newline, and the documented checks against an empty value.
 - **An isolation test** builds a virtual environment whose site-packages hook zeroes `os.urandom`, confirms the hook takes effect under `-I` alone, and confirms it does not under `-I -S` or through the shebang.
 - **A static policy test** parses the generator and fails if it imports anything outside an allowlist or draws randomness from anything but `secrets`.
 - **Statistical tests** catch gross selection errors (a missing endpoint, a skewed choice). They are too coarse to detect a small bias and say nothing about cryptographic strength; that rests on using `secrets` exclusively.
 - **Agent scenarios, first round**: fresh agent sessions with and without the skill, once per scenario, on one model. Without the skill the agent already used a CSPRNG in all six scenarios and never invented a value, but it printed the secret in three of the four scenarios that produced one. With the skill it routed all of them to a file, and a search of the session transcripts found none of the generated values. The prompts of that round were not recorded.
-- **Agent scenarios, second round** (after the delivery and isolation fixes): prompts, fixtures, checks and results are in [tests/agent-scenarios.md](tests/agent-scenarios.md). With the previous `SKILL.md`, an agent asked to add a key to a `.env` that already held secrets ran `cat .env` before it loaded the skill, which put both existing secrets in the transcript. With the current one, five runs of the same prompt left no value, existing or new, in any transcript. Key-file, stdin-CLI, UUID and two-secret scenarios passed once each.
+- **Agent scenarios, second round** (after the delivery and isolation fixes): prompts, fixtures, checks and results are in [tests/agent-scenarios.md](tests/agent-scenarios.md). With the previous `SKILL.md`, an agent asked to add a key to a `.env` that already held secrets ran `cat .env` before it loaded the skill, which put both existing secrets in the transcript. With the current one, seven runs of the same prompt never displayed the new key, and six of them left no existing value in the transcript either; in the seventh the agent again ran `cat .env` before loading the skill. Two of the seven used a `.env` with no final newline, and both appended the key on a line of its own. Key-file, stdin-CLI, UUID and two-secret scenarios passed once each.
 
 Both rounds are a handful of runs on one model each, which is weak evidence; other agents were not tested.
 
@@ -179,7 +193,7 @@ uv run mypy                                     # types (strict)
 uv run --isolated --python 3.9 pytest           # oldest supported interpreter
 ```
 
-uv is for development only; the skill itself needs nothing but `python3`. The generator must stay a single file that imports only the standard library, because isolated mode keeps its own directory off the import path.
+CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull request. uv is for development only; the skill itself needs nothing but `python3`. The generator must stay a single file that imports only the standard library, because isolated mode keeps its own directory off the import path.
 
 ## Layout
 
@@ -188,5 +202,12 @@ skills/secure-random/SKILL.md                    agent-facing instructions
 skills/secure-random/scripts/secure_random.py    the generator
 tests/                                           pytest suite
 tests/agent-scenarios.md                         agent scenario prompts, checks and results
-openspec/                                        specs, design and threat model
+openspec/specs/                                  current requirements
+openspec/changes/archive/                        original proposal, design and threat model
 ```
+
+The archived design is a record of the first version. It predates the changes to isolation (`-I -S`), delivery commands and the warning threshold; where it differs from `openspec/specs/` and this README, those are current.
+
+## License
+
+[MIT](LICENSE)

@@ -1,6 +1,7 @@
 ---
 name: secure-random
 description: Use when a session needs a random or unpredictable value - a password, API key, token, secret, salt, nonce, encryption or signing key, PIN, UUID, random number, dice roll, random pick or shuffle - or when about to type a random-looking value or improvise a random one-liner. Load it before opening the file a secret will be stored in.
+license: MIT
 compatibility: Requires python3 3.9 or newer. The --out file sink requires a POSIX system (Linux, macOS).
 ---
 
@@ -48,11 +49,11 @@ Choose by where the value must end up:
 
 ```bash
 python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" password --out ~/db-password.txt
-v="$(python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" bytes 32)" && (umask 077; printf 'SECRET_KEY=%s\n' "$v" >> .env)
+v="$(python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" bytes 32)" && (umask 077; [ -n "$(tail -c1 .env 2>/dev/null)" ] && echo >> .env; printf 'SECRET_KEY=%s\n' "$v" >> .env)
 v="$(python3 -I -S "${CLAUDE_SKILL_DIR}/scripts/secure_random.py" bytes 32)" && printf '%s' "$v" | gh secret set SIGNING_KEY
 ```
 
-Keep the `v="$(...)" &&` form: it writes nothing when the generator fails, whereas `$(...)` inside `printf`, or the generator piped straight into a command, delivers an empty secret and still exits 0. `--out` creates a new file with mode 0600 and no trailing newline, and refuses to overwrite.
+Keep the `v="$(...)" &&` form: it writes nothing when the generator fails, whereas `$(...)` inside `printf`, or the generator piped straight into a command, delivers an empty secret and still exits 0. Keep the `tail -c1` test too: it ends an unterminated last line first. `--out` creates a new file with mode 0600 and no trailing newline, and refuses to overwrite.
 
 Never display a file that holds secrets, before or after writing to it: no `cat`, file-read tool or `git diff`. List the names it defines with `sed -nE 's/^(export +)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' .env`; check a value by shape or size with `grep -cE '^SECRET_KEY=[0-9a-f]{64}$' .env` or `wc -c < ~/db-password.txt`.
 

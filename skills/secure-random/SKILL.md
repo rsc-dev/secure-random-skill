@@ -3,6 +3,8 @@ name: secure-random
 description: Use when a session needs a random or unpredictable value - a password, API key, token, secret, salt, nonce, encryption or signing key, PIN, UUID, random number, dice roll, random pick or shuffle - or when about to type a random-looking value or improvise a random one-liner. Load it before opening the file a secret will be stored in.
 license: MIT
 compatibility: Requires python3 3.9 or newer. The --out file sink requires a POSIX system (Linux, macOS).
+metadata:
+  version: "0.1.0"
 ---
 
 # Secure Random

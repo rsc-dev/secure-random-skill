@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+dist/
 
 # Local agent tooling (OpenSpec commands and skills; regenerate with `openspec init`)
 .claude/

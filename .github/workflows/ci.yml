@@ -26,6 +26,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv run --locked pytest
+      # Prints the SHA-256 of the release archive. It must be the same in every job.
+      - run: uv run --locked python tools/build_package.py
 
   lint:
     runs-on: ubuntu-latest

@@ -20,15 +20,15 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["skills/secure-random/scripts"]
+pythonpath = ["skills/secure-random/scripts", "tools"]
 addopts = "-ra"
 
 [tool.mypy]
 # mypy no longer targets 3.9; 3.9 compatibility is checked by running the tests on it.
 strict = true
 python_version = "3.10"
-mypy_path = "skills/secure-random/scripts"
-files = ["skills/secure-random/scripts", "tests"]
+mypy_path = "skills/secure-random/scripts:tools"
+files = ["skills/secure-random/scripts", "tools", "tests"]
 
 [tool.ruff]
 target-version = "py39"

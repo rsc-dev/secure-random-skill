@@ -129,6 +129,29 @@ def test_frontmatter_names_the_skill() -> None:
     assert frontmatter(skill_text())["name"] == "secure-random"
 
 
+def test_frontmatter_is_accepted_by_standard_skill_tooling() -> None:
+    # The checks skill packagers and uploaders apply: a fixed set of top-level keys and
+    # values that a YAML parser reads as the plain strings they look like.
+    match = re.match(r"---\n(.*?)\n---\n", skill_text(), re.DOTALL)
+    assert match is not None
+    top_level = [line for line in match.group(1).splitlines() if not line.startswith(" ")]
+    keys = [line.partition(":")[0] for line in top_level]
+    assert len(keys) == len(set(keys))
+    assert set(keys) <= {
+        "name",
+        "description",
+        "license",
+        "allowed-tools",
+        "metadata",
+        "compatibility",
+    }
+    for line in top_level:
+        value = line.partition(":")[2].strip()
+        assert ": " not in value and " #" not in value, line
+        assert not value.startswith(("'", '"', "[", "{", "|", ">", "*", "&", "!", "%", "@", "`"))
+    assert len(frontmatter(skill_text())["compatibility"]) <= 500
+
+
 def test_description_states_triggering_conditions() -> None:
     description = frontmatter(skill_text())["description"]
     assert description.startswith("Use when")

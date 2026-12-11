@@ -18,15 +18,30 @@ A value an agent prints is sent to the model provider and stored in the session 
 
 ## Install
 
-Personal install, available in every project:
+Personal install, available in every project. Download a release archive and its checksum, check the download, and unpack it into your skills directory:
 
 ```sh
-git clone https://github.com/rsc-dev/secure-random-skill.git
-cd secure-random-skill
-cp -r skills/secure-random ~/.claude/skills/secure-random
+gh release download v0.1.0 --repo rsc-dev/secure-random-skill
+sha256sum -c secure-random-0.1.0.zip.sha256     # macOS: shasum -a 256 -c
+unzip secure-random-0.1.0.zip -d ~/.claude/skills/
 ```
 
-A copy is pinned: nothing that edits this checkout can change the generator your sessions run. To update, pull, delete the installed directory and copy again. The skill is one `SKILL.md` and one script of about 500 lines; read both before installing, as with anything an agent will run for you.
+Without `gh`, take both files from the [releases page](https://github.com/rsc-dev/secure-random-skill/releases). The archive holds one folder, `secure-random/`, with `SKILL.md`, the generator and the licence.
+
+The checksum file sits next to the archive, so it catches a damaged download, not a tampered release. To check a release against the source, build it from the tag. The build is reproducible, so the SHA-256 it prints must equal the published one:
+
+```sh
+git clone --branch v0.1.0 https://github.com/rsc-dev/secure-random-skill.git
+python3 secure-random-skill/tools/build_package.py
+```
+
+Or skip the archive and install from that clone:
+
+```sh
+cp -r secure-random-skill/skills/secure-random ~/.claude/skills/secure-random
+```
+
+An installed copy is pinned: nothing that edits a checkout can change the generator your sessions run. To update, delete the installed directory and install the new version; `SKILL.md` records its version in the frontmatter (`metadata.version`). The skill is one `SKILL.md` and one script of about 500 lines; read both before installing, as with anything an agent will run for you.
 
 While working on the skill itself, a symlink keeps the installed skill in step with the checkout:
 
@@ -176,6 +191,7 @@ The script is also executable; its shebang runs `python3 -I -S`.
 - **Automated tests** cover every CLI requirement in the specs, run both in-process and through a real `python3 -I -S` subprocess. CI runs them on Linux and macOS with Python 3.9 and 3.14.
 - **Delivery tests** run every delivery command in `SKILL.md` against a generator that fails and against an unsubstituted placeholder, and assert that nothing reaches the destination. They run the append command against a new file, an empty file and files with and without a final newline, and the documented checks against an empty value.
 - **An isolation test** builds a virtual environment whose site-packages hook zeroes `os.urandom`, confirms the hook takes effect under `-I` alone, and confirms it does not under `-I -S` or through the shebang.
+- **Package tests** build the release archive and check that it holds exactly the skill directory and the licence, that it depends only on the contents of those files, and that the unpacked generator runs.
 - **A static policy test** parses the generator and fails if it imports anything outside an allowlist or draws randomness from anything but `secrets`.
 - **Statistical tests** catch gross selection errors (a missing endpoint, a skewed choice). They are too coarse to detect a small bias and say nothing about cryptographic strength; that rests on using `secrets` exclusively.
 - **Agent scenarios, first round**: fresh agent sessions with and without the skill, once per scenario, on one model. Without the skill the agent already used a CSPRNG in all six scenarios and never invented a value, but it printed the secret in three of the four scenarios that produced one. With the skill it routed all of them to a file, and a search of the session transcripts found none of the generated values. The prompts of that round were not recorded.
@@ -191,9 +207,17 @@ uv run pytest                                   # tests
 uv run ruff check && uv run ruff format --check # lint and formatting
 uv run mypy                                     # types (strict)
 uv run --isolated --python 3.9 pytest           # oldest supported interpreter
+python3 tools/build_package.py                  # release archive and checksum in dist/
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull request. uv is for development only; the skill itself needs nothing but `python3`. The generator must stay a single file that imports only the standard library, because isolated mode keeps its own directory off the import path.
+
+### Releasing
+
+1. Set the version in `pyproject.toml` and in `SKILL.md` (`metadata.version`), then run `uv lock`. A test keeps the two versions equal.
+2. Push and wait for CI. Each test job builds the archive and prints its SHA-256; the Linux and macOS jobs must print the same one.
+3. Tag that commit `vX.Y.Z`, push the tag, and run `python3 tools/build_package.py`. Its SHA-256 must equal the one CI printed.
+4. Publish: `gh release create vX.Y.Z dist/secure-random-X.Y.Z.zip dist/secure-random-X.Y.Z.zip.sha256 --verify-tag`.
 
 ## Layout
 
@@ -202,6 +226,7 @@ skills/secure-random/SKILL.md                    agent-facing instructions
 skills/secure-random/scripts/secure_random.py    the generator
 tests/                                           pytest suite
 tests/agent-scenarios.md                         agent scenario prompts, checks and results
+tools/build_package.py                           builds the release archive
 openspec/specs/                                  current requirements
 openspec/changes/archive/                        original proposal, design and threat model
 ```
